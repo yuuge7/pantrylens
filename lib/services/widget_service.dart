@@ -1,9 +1,17 @@
 import 'dart:io';
 import 'package:home_widget/home_widget.dart';
+import '../pantry_item.dart';
 import '../pantry_provider.dart';
 import '../settings_provider.dart';
 
 class WidgetService {
+  static String _expiry(PantryItem item) => switch (item.daysUntilExpiry()) {
+    < 0 => 'Expired',
+    0 => 'Expires today',
+    1 => '1 day left',
+    final days => '$days days left',
+  };
+
   static Future<void> sync(
     PantryProvider pantry,
     SettingsProvider settings,
@@ -22,7 +30,7 @@ class WidgetService {
           .take(5)
           .map(
             (i) =>
-                '${i.name} · ${i.amountLabel}\n${i.location} · ${i.daysUntilExpiry() < 0 ? 'Expired' : '${i.daysUntilExpiry()} days left'}',
+                '${i.name} · ${i.amountLabel}\n${i.location} · ${_expiry(i)}',
           )
           .join('\n\n'),
     );
@@ -30,7 +38,7 @@ class WidgetService {
       'shopping',
       shopping
           .take(6)
-          .map((i) => '☐ ${i.name} · ${i.quantity} ${i.unit}')
+          .map((i) => '☐ ${i.name} · ${formatAmount(i.quantity)} ${i.unit}')
           .join('\n'),
     );
     await HomeWidget.saveWidgetData<String>(

@@ -54,7 +54,7 @@ class _WasteDialogState extends State<_WasteDialog> {
                 return n == null ||
                         !n.isFinite ||
                         n <= 0 ||
-                        n > widget.item.quantity
+                        n > widget.item.quantity + amountTolerance
                     ? 'Enter more than 0, up to ${formatAmount(widget.item.quantity)}'
                     : null;
               },

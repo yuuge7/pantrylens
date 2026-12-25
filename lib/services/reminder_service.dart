@@ -1,7 +1,9 @@
 import 'dart:io';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
-import 'package:timezone/data/latest.dart' as tzdata;
+// The smaller data set lacks aliases that Android still reports, including
+// Europe/Amsterdam, Asia/Calcutta and UTC.
+import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 import '../pantry_item.dart';
 import '../settings_provider.dart';
@@ -36,14 +38,9 @@ List<PlannedReminder> planReminders(
   if (!settings.remindersEnabled) return [];
   final result = <PlannedReminder>[];
   if (settings.dailyDigest) {
-    for (var n = 0; n < 30; n++) {
+    // Starts with yesterday, whose digest quiet hours may have moved to today.
+    for (var n = -1; n < 30; n++) {
       final day = DateTime(now.year, now.month, now.day + n);
-      final soon =
-          items.where((i) {
-            final d = i.daysUntilExpiry(day);
-            return d >= 0 && d <= settings.useSoonDays;
-          }).toList();
-      if (soon.isEmpty) continue;
       final at = outsideQuietHours(
         DateTime(
           day.year,
@@ -55,7 +52,13 @@ List<PlannedReminder> planReminders(
         settings.quietStart,
         settings.quietEnd,
       );
-      if (at.isAfter(now))
+      // Count from the day the digest is shown, not the day it was due.
+      final soon =
+          items.where((i) {
+            final d = i.daysUntilExpiry(at);
+            return d >= 0 && d <= settings.useSoonDays;
+          }).toList();
+      if (soon.isNotEmpty && at.isAfter(now))
         result.add(
           PlannedReminder(
             at,
@@ -132,18 +135,21 @@ class ReminderService {
     await plugin.cancelAllPendingNotifications();
     final plans = planReminders(items, settings, DateTime.now());
     for (final (n, p) in plans.indexed) {
+      final at = tz.TZDateTime(
+        tz.local,
+        p.at.year,
+        p.at.month,
+        p.at.day,
+        p.at.hour,
+        p.at.minute,
+      );
+      // The plugin rejects past times, which would drop every later reminder.
+      if (!at.isAfter(tz.TZDateTime.now(tz.local))) continue;
       await plugin.zonedSchedule(
         id: 1000 + n,
         title: p.title,
         body: p.body,
-        scheduledDate: tz.TZDateTime(
-          tz.local,
-          p.at.year,
-          p.at.month,
-          p.at.day,
-          p.at.hour,
-          p.at.minute,
-        ),
+        scheduledDate: at,
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
             'expiry',

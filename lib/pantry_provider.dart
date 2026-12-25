@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'api_service.dart';
 import 'database_helper.dart';
+import 'features/household/event_planner.dart';
 import 'features/household/household_models.dart';
 import 'pantry_item.dart';
 import 'shopping_item.dart';
@@ -83,6 +84,11 @@ class PantryProvider extends ChangeNotifier {
             .expand((h) => h.locations),
         ...items.map((i) => i.location),
       }.toList();
+
+  /// The storage location given to new batches in [homeId].
+  String defaultLocation(String homeId) =>
+      homes.where((h) => h.id == homeId).firstOrNull?.defaultLocation ??
+      'Pantry';
   void selectHome(String? id) {
     if (id != null && !homes.any((h) => h.id == id)) return;
     _homeId = id;
@@ -138,8 +144,11 @@ class PantryProvider extends ChangeNotifier {
         _error = null;
         return value;
       } catch (e, s) {
-        _error = 'Changes could not be saved. Check storage and try again.';
-        unawaited(ErrorReporter.capture(e, s));
+        // Rejected input is reported by the caller; storage itself is fine.
+        if (e is! ArgumentError && e is! StateError && e is! FormatException) {
+          _error = 'Changes could not be saved. Check storage and try again.';
+          unawaited(ErrorReporter.capture(e, s));
+        }
         rethrow;
       } finally {
         _notify();
@@ -186,6 +195,7 @@ class PantryProvider extends ChangeNotifier {
         final home = _homeId ?? 'main';
         final now = DateTime.now();
         final expiry = DateTime(now.year, now.month, now.day + shelfLifeDays);
+        final location = defaultLocation(home);
         final template = _items.where((i) => i.barcode == code).firstOrNull;
         final shoppingTemplate =
             _shopping.where((i) => i.barcode == code).firstOrNull;
@@ -195,7 +205,7 @@ class PantryProvider extends ChangeNotifier {
                   (i) =>
                       i.barcode == code &&
                       i.homeId == home &&
-                      i.location == 'Pantry' &&
+                      i.location == location &&
                       i.unit == 'pieces' &&
                       i.openedDate == null &&
                       i.expirationDate == expiry,
@@ -203,10 +213,15 @@ class PantryProvider extends ChangeNotifier {
                 .firstOrNull;
         PantryItem saved;
         if (existing != null) {
-          saved = existing.copyWith(quantity: existing.quantity + 1);
+          saved = existing.copyWith(
+            quantity: roundAmount(existing.quantity + 1),
+          );
           await data.updateItem(saved);
         } else {
           final draft = PantryItem(
+            // Never derived from the contents: a batch keeps its key after it
+            // is opened or moved, and the next scan needs a key of its own.
+            batchId: 'scan-${now.microsecondsSinceEpoch}',
             barcode: code,
             name:
                 template?.name ??
@@ -220,6 +235,7 @@ class PantryProvider extends ChangeNotifier {
             quantity: 1,
             expirationDate: expiry,
             homeId: home,
+            location: location,
             minimumStock: await data.stockMinimum(code, home, 'pieces'),
             category: template?.category ?? product['category'] ?? 'Other',
             ingredients: template?.ingredients ?? product['ingredients'] ?? '',
@@ -232,7 +248,7 @@ class PantryProvider extends ChangeNotifier {
             nutrition: template?.nutrition ?? product['nutrition'] ?? '',
           );
           final id = await data.insertItem(draft);
-          saved = draft.copyWith(id: id, batchId: draft.batchKey);
+          saved = draft.copyWith(id: id);
         }
         var checked = false;
         for (final entry in _shopping.where(
@@ -268,18 +284,29 @@ class PantryProvider extends ChangeNotifier {
     }
   }
 
-  Future<PantryItem> addBatch(PantryItem item) => _write(() async {
-    final batch = item.copyWith(
-      batchId:
-          item.batchId.isEmpty
-              ? 'batch-${DateTime.now().microsecondsSinceEpoch}'
-              : item.batchId,
-    );
-    final id = await data.insertItem(batch);
-    await data.saveStockRule(batch);
-    await data.log(_entry(batch, 'added', batch.quantity));
-    return batch.copyWith(id: id);
-  });
+  /// [keepStockRule] leaves an existing minimum in place when [item] has none,
+  /// for editors that never showed the product's current minimum.
+  Future<PantryItem> addBatch(PantryItem item, {bool keepStockRule = false}) =>
+      _write(() async {
+        final batch = item.copyWith(
+          minimumStock:
+              keepStockRule && item.minimumStock <= 0
+                  ? await data.stockMinimum(
+                    item.barcode,
+                    item.homeId,
+                    item.unit,
+                  )
+                  : null,
+          batchId:
+              item.batchId.isEmpty
+                  ? 'batch-${DateTime.now().microsecondsSinceEpoch}'
+                  : item.batchId,
+        );
+        final id = await data.insertItem(batch);
+        await data.saveStockRule(batch);
+        await data.log(_entry(batch, 'added', batch.quantity));
+        return batch.copyWith(id: id);
+      });
   Future<void> addBatches(List<PantryItem> items) => _write(() async {
     final db = await data.database;
     for (final item in items) {
@@ -295,9 +322,23 @@ class PantryProvider extends ChangeNotifier {
       }
     });
   });
-  Future<void> updateItem(PantryItem item) => _write(() async {
-    final previous = _items.where((i) => i.id == item.id).firstOrNull;
+  Future<void> updateItem(PantryItem edited) => _write(() async {
+    final previous = _items.where((i) => i.id == edited.id).firstOrNull;
     if (previous == null) throw StateError('This batch no longer exists.');
+    final corrected =
+        edited.barcode != previous.barcode || edited.unit != previous.unit;
+    var item = edited;
+    if ((corrected || edited.homeId != previous.homeId) &&
+        edited.minimumStock == previous.minimumStock) {
+      // The minimum belongs to the product's old key. Where the batch is going
+      // may already have its own, which this edit did not intend to replace.
+      final minimum = await data.stockMinimum(
+        edited.barcode,
+        edited.homeId,
+        edited.unit,
+      );
+      if (minimum > 0) item = edited.copyWith(minimumStock: minimum);
+    }
     await data.updateItem(item);
     // Product corrections apply across purchases; batch-specific fields stay local.
     if (item.barcode == previous.barcode &&
@@ -322,7 +363,13 @@ class PantryProvider extends ChangeNotifier {
       );
     }
     await data.saveStockRule(item);
-    final difference = item.quantity - previous.quantity;
+    if (corrected) await data.dropOrphanedStockRule(previous);
+    // Amounts in different units are a correction, not stock used or added.
+    var difference =
+        item.unit == previous.unit
+            ? roundAmount(item.quantity - previous.quantity)
+            : 0;
+    if (difference.abs() < amountTolerance) difference = 0;
     await data.log(
       _entry(
         item,
@@ -340,7 +387,9 @@ class PantryProvider extends ChangeNotifier {
   });
   Future<void> changeQuantity(PantryItem item, num delta) => _write(() async {
     final current = _items.firstWhere((i) => i.id == item.id);
-    final next = current.copyWith(quantity: current.quantity + delta);
+    final quantity = roundAmount(current.quantity + delta);
+    if (quantity <= 0) throw StateError('Not enough stock');
+    final next = current.copyWith(quantity: quantity);
     await data.updateItem(next);
     await data.log(_entry(current, delta < 0 ? 'used' : 'added', delta.abs()));
   });
@@ -354,7 +403,7 @@ class PantryProvider extends ChangeNotifier {
     bool wasted = false,
     String? wasteReason,
   }) => _write(() async {
-    if (!amount.isFinite || amount <= 0)
+    if (!amount.isFinite || amount < amountTolerance)
       throw ArgumentError('Enter a positive amount');
     final batches =
         _items
@@ -364,14 +413,16 @@ class PantryProvider extends ChangeNotifier {
             )
             .toList()
           ..sort((a, b) => a.effectiveExpiry.compareTo(b.effectiveExpiry));
-    if (batches.fold<num>(0, (s, i) => s + i.quantity) < amount)
+    if (batches.fold<num>(0, (s, i) => s + i.quantity) + amountTolerance <
+        amount)
       throw StateError('Not enough stock');
     final db = await data.database;
     await db.transaction((txn) async {
       var left = amount;
       for (final batch in batches) {
-        if (left <= 0) break;
-        final used = left < batch.quantity ? left : batch.quantity;
+        if (left < amountTolerance) break;
+        final used =
+            batch.quantity - left < amountTolerance ? batch.quantity : left;
         if (used == batch.quantity) {
           await txn.delete(
             'pantry_items',
@@ -381,7 +432,7 @@ class PantryProvider extends ChangeNotifier {
         } else {
           await txn.update(
             'pantry_items',
-            {'quantity': batch.quantity - used},
+            {'quantity': roundAmount(batch.quantity - used)},
             where: 'id=?',
             whereArgs: [batch.id],
           );
@@ -395,7 +446,7 @@ class PantryProvider extends ChangeNotifier {
           ),
           txn: txn,
         );
-        left -= used;
+        left = roundAmount(left - used);
       }
     });
   });
@@ -406,10 +457,16 @@ class PantryProvider extends ChangeNotifier {
         if (!Activity.wasteReasons.contains(reason))
           throw ArgumentError('Choose a waste reason');
         final current = _items.firstWhere((i) => i.id == item.id);
-        if (!amount.isFinite || amount <= 0 || amount > current.quantity)
+        if (!amount.isFinite ||
+            amount <= 0 ||
+            amount > current.quantity + amountTolerance)
           throw ArgumentError('Enter an amount within this batch');
+        final discarded =
+            current.quantity - amount < amountTolerance
+                ? current.quantity
+                : amount;
         await (await data.database).transaction((txn) async {
-          if (amount == current.quantity) {
+          if (discarded == current.quantity) {
             await txn.delete(
               'pantry_items',
               where: 'id=?',
@@ -418,13 +475,13 @@ class PantryProvider extends ChangeNotifier {
           } else {
             await txn.update(
               'pantry_items',
-              {'quantity': current.quantity - amount},
+              {'quantity': roundAmount(current.quantity - discarded)},
               where: 'id=?',
               whereArgs: [current.id],
             );
           }
           await data.log(
-            _entry(current, 'wasted', amount, wasteReason: reason),
+            _entry(current, 'wasted', discarded, wasteReason: reason),
             txn: txn,
           );
         });
@@ -498,7 +555,11 @@ class PantryProvider extends ChangeNotifier {
       } else {
         await txn.update(
           'pantry_items',
-          {'quantity': (rows.first['quantity'] as num) + removed.item.quantity},
+          {
+            'quantity': roundAmount(
+              (rows.first['quantity'] as num) + removed.item.quantity,
+            ),
+          },
           where: 'id=?',
           whereArgs: [rows.first['id']],
         );
@@ -527,26 +588,57 @@ class PantryProvider extends ChangeNotifier {
   Future<void> importItems(
     List<PantryItem> items, {
     required bool replaceAll,
+    List<Home> homes = const [],
   }) => _write(() async {
+    final incoming = <PantryItem>[];
+    for (final item in items) {
+      final replaced =
+          replaceAll && (_homeId == null || item.homeId == _homeId);
+      // Exports without a minimum must not switch off one that is in use.
+      incoming.add(
+        item.minimumStock > 0 || replaced
+            ? item
+            : item.copyWith(
+              minimumStock: await data.stockMinimum(
+                item.barcode,
+                item.homeId,
+                item.unit,
+              ),
+            ),
+      );
+    }
     await data.importItems(
-      items,
+      incoming,
       replaceAll: replaceAll,
       replaceHomeId: _homeId,
       actor: actor,
+      homes: homes,
     );
-    for (final item in items) {
+    for (final item in incoming.where((i) => i.minimumStock > 0)) {
       await data.saveStockRule(item);
     }
   });
-  PantryItem? pantryItemFor(ShoppingItem entry) =>
-      _items
-          .where(
-            (i) =>
-                i.homeId == entry.homeId &&
-                (i.barcode == entry.barcode ||
-                    i.name.toLowerCase() == entry.name.toLowerCase()),
-          )
-          .firstOrNull;
+  Iterable<PantryItem> _stockOf(ShoppingItem entry) => _items.where(
+    (i) =>
+        i.homeId == entry.homeId &&
+        (i.barcode == entry.barcode ||
+            i.name.toLowerCase() == entry.name.toLowerCase()),
+  );
+  PantryItem? pantryItemFor(ShoppingItem entry) => _stockOf(entry).firstOrNull;
+
+  /// Stock across every batch of [entry], or null when there is none.
+  String? stockLabelFor(ShoppingItem entry) {
+    final batches = _stockOf(entry).toList();
+    if (batches.isEmpty) return null;
+    final amounts =
+        batches
+            .map((i) => convertAmount(i.quantity, i.unit, entry.unit))
+            .whereType<num>();
+    return amounts.isEmpty
+        ? batches.first.amountLabel
+        : '${formatAmount(amounts.reduce((a, b) => a + b))} ${entry.unit}';
+  }
+
   Future<bool> addShoppingItem(
     String name, {
     String? barcode,
@@ -568,7 +660,8 @@ class PantryProvider extends ChangeNotifier {
                   !e.isChecked &&
                   e.homeId == h &&
                   e.unit == unit &&
-                  e.name.toLowerCase() == name.trim().toLowerCase(),
+                  (e.name.toLowerCase() == name.trim().toLowerCase() ||
+                      (barcode != null && e.barcode == barcode)),
             )
             .firstOrNull;
     if (duplicate != null) {
@@ -608,6 +701,18 @@ class PantryProvider extends ChangeNotifier {
       );
     }
   }, restock: false);
+
+  /// Relative, so quick repeated taps cannot overwrite each other.
+  Future<void> changeShoppingQuantity(ShoppingItem item, num delta) =>
+      _write(() async {
+        final current = _shopping.firstWhere((s) => s.id == item.id);
+        await data.updateShoppingItem(
+          current.copyWith(
+            quantity: roundAmount(current.quantity + delta),
+            automatic: false,
+          ),
+        );
+      }, restock: false);
   Future<void> setShoppingItemChecked(ShoppingItem item, bool checked) =>
       updateShoppingItem(item.copyWith(isChecked: checked));
   Future<void> removeShoppingItem(ShoppingItem item) => _write(() async {
@@ -634,13 +739,20 @@ class PantryProvider extends ChangeNotifier {
 
   Set<String> allergyWarnings(PantryItem item) {
     final warnings = <String>{};
-    final text =
-        '${item.allergens.join(' ')} ${item.ingredients}'.toLowerCase();
+    // Open Food Facts writes "sesame-seeds" where people write "sesame seeds".
+    String plain(String s) =>
+        s.toLowerCase().replaceAll(RegExp(r'[\s_-]+'), ' ').trim();
+    // "Peanuts" must also warn about "peanut oil".
+    String singular(String s) =>
+        s.length > 3 && s.endsWith('s') && !s.endsWith('ss')
+            ? s.substring(0, s.length - 1)
+            : s;
+    final text = plain('${item.allergens.join(' ')} ${item.ingredients}');
     for (final p in _records.where(
       (r) => r.kind == 'profile' && r.homeId == item.homeId,
     )) {
       for (final a in (p.data['allergies'] as String? ?? '').split(',')) {
-        if (a.trim().isNotEmpty && text.contains(a.trim().toLowerCase()))
+        if (a.trim().isNotEmpty && text.contains(singular(plain(a))))
           warnings.add('${p.data['name']}: ${a.trim()}');
       }
     }

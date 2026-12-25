@@ -128,6 +128,10 @@ class _ScannerScreenState extends State<ScannerScreen>
       }
     } catch (_) {
       if (!mounted) return;
+      // Still in view: without a pause the camera would retry several times a
+      // second and restart this message each time.
+      _lastBarcode = barcode;
+      _lastScanAt = DateTime.now();
       setState(() => _isHandlingBarcode = false);
       showMessage(context, 'Barcode $barcode was not saved. Scan it again.');
     }

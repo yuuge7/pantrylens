@@ -37,7 +37,8 @@ Future<void> main() async {
     final sync = PlatformSync(pantry, settings);
     var homeRestored = false;
     pantry.addListener(() {
-      if (!pantry.isLoading && !homeRestored) {
+      // A failed first load has no homes yet; wait for the retry.
+      if (pantry.hasLoaded && !homeRestored) {
         homeRestored = true;
         pantry.selectHome(settings.homeId);
       }

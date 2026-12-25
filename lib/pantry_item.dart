@@ -25,6 +25,9 @@ class PantryItem {
   final List<String> allergens;
   final String nutrition;
 
+  /// Upper bounds keep totals finite and dates within DateTime's range.
+  static const maxAmount = 1000000000;
+  static const maxDaysAfterOpening = 36500;
   static const units = ['pieces', 'g', 'kg', 'ml', 'l', 'bottle'];
   static const locations = [
     'Pantry',
@@ -80,7 +83,7 @@ class PantryItem {
     final openedExpiry = DateTime(
       openedDate!.year,
       openedDate!.month,
-      openedDate!.day + daysAfterOpening!,
+      openedDate!.day + daysAfterOpening!.clamp(0, maxDaysAfterOpening),
     );
     return openedExpiry.isBefore(expirationDate)
         ? openedExpiry
@@ -149,12 +152,17 @@ class PantryItem {
         homeId.isEmpty ||
         !quantity.isFinite ||
         quantity <= 0 ||
+        quantity > maxAmount ||
         !price.isFinite ||
         price < 0 ||
+        price > maxAmount ||
         !minimumStock.isFinite ||
         minimumStock < 0 ||
+        minimumStock > maxAmount ||
         !units.contains(unit) ||
-        (daysAfterOpening != null && daysAfterOpening! < 1)) {
+        (daysAfterOpening != null &&
+            (daysAfterOpening! < 1 ||
+                daysAfterOpening! > maxDaysAfterOpening))) {
       throw const FormatException(
         'Invalid batch. Check name, amount, unit and price.',
       );
@@ -208,8 +216,18 @@ class PantryItem {
   );
 }
 
+/// Amounts are shown with three decimals, so smaller differences are treated
+/// as equal. Without this, 0.3 - 0.1 leaves stock that can never be used up.
+const amountTolerance = 0.0005;
+
+/// Drops binary floating-point residue, such as 0.19999999999999998.
+num roundAmount(num n) =>
+    n is int || !n.isFinite ? n : num.parse(n.toStringAsFixed(6));
+
 String formatAmount(num n) =>
-    n == n.roundToDouble()
+    !n.isFinite
+        ? n.toString()
+        : n == n.roundToDouble()
         ? n.toInt().toString()
         : n
             .toStringAsFixed(3)

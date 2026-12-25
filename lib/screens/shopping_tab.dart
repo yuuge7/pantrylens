@@ -46,7 +46,9 @@ Future<void> _showHistory(BuildContext context, PantryProvider pantry) async {
             for (final r in history)
               ListTile(
                 title: Text('${r.data['name']}'),
-                subtitle: Text('${r.data['quantity']} ${r.data['unit']}'),
+                subtitle: Text(
+                  '${formatAmount(r.data['quantity'] as num)} ${r.data['unit']}',
+                ),
                 trailing: const Icon(Icons.add_shopping_cart),
                 onTap: () async {
                   try {
@@ -107,10 +109,11 @@ class _ShoppingTabState extends State<ShoppingTab> {
     }
   }
 
-  void _update(ShoppingItem item) {
-    context.read<PantryProvider>().updateShoppingItem(item).catchError((
-      Object _,
-    ) {
+  void _update(ShoppingItem item) =>
+      _report(context.read<PantryProvider>().updateShoppingItem(item));
+
+  void _report(Future<void> update) {
+    update.catchError((Object _) {
       if (mounted) showMessage(context, 'List not updated. Try again.');
     });
   }
@@ -282,7 +285,7 @@ class _ShoppingTabState extends State<ShoppingTab> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final inPantry = pantry.pantryItemFor(item);
-    final inStock = inPantry?.quantity ?? 0;
+    final inStock = pantry.stockLabelFor(item);
 
     return Padding(
       key: ValueKey('shopping-tile-${item.id}'),
@@ -342,8 +345,12 @@ class _ShoppingTabState extends State<ShoppingTab> {
                             quantity: item.quantity,
                             itemName: item.name,
                             onChanged:
-                                (value) =>
-                                    _update(item.copyWith(quantity: value)),
+                                (value) => _report(
+                                  pantry.changeShoppingQuantity(
+                                    item,
+                                    value - item.quantity,
+                                  ),
+                                ),
                           );
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -390,7 +397,7 @@ class _ShoppingTabState extends State<ShoppingTab> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  inStock == 0
+                                  inStock == null
                                       ? 'None in pantry'
                                       : '$inStock in pantry',
                                   maxLines: 1,

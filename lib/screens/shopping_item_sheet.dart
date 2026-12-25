@@ -84,7 +84,9 @@ class _ShoppingItemSheetState extends State<ShoppingItemSheet> {
     final inPantry = context.select<PantryProvider, PantryItem?>(
       (pantry) => pantry.pantryItemFor(item),
     );
-    final inStock = inPantry?.quantity ?? 0;
+    final inStock = context.select<PantryProvider, String?>(
+      (pantry) => pantry.stockLabelFor(item),
+    );
     final hasName = _name.text.trim().isNotEmpty;
     final error = _error;
 
@@ -136,7 +138,7 @@ class _ShoppingItemSheetState extends State<ShoppingItemSheet> {
             FieldRow(
               label: 'Quantity to buy',
               detail: Text(
-                inStock == 0 ? 'None in pantry' : '$inStock in pantry',
+                inStock == null ? 'None in pantry' : '$inStock in pantry',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),

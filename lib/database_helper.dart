@@ -227,6 +227,7 @@ class DatabaseHelper {
     required bool replaceAll,
     String? replaceHomeId,
     String? actor,
+    List<Home> homes = const [],
   }) async {
     for (final item in items) {
       item.validate();
@@ -263,12 +264,15 @@ class DatabaseHelper {
           _values(item.toMap()),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
+        final exported = homes.where((h) => h.id == item.homeId).firstOrNull;
         await txn.insert(
           'homes',
-          Home(
-            id: item.homeId,
-            name: item.homeId == 'main' ? 'My home' : item.homeId,
-          ).toMap(),
+          (exported ??
+                  Home(
+                    id: item.homeId,
+                    name: item.homeId == 'main' ? 'My home' : 'Imported home',
+                  ))
+              .toMap(),
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
         if (actor != null)
@@ -476,39 +480,59 @@ class DatabaseHelper {
       (txn ?? await database).insert('activity', _values(activity.toMap()));
 
   Future<void> saveStockRule(PantryItem item) async {
-    final db = await database;
-    await db.update(
-      'pantry_items',
-      {'minimumStock': item.minimumStock},
+    final key = [item.barcode, item.homeId, item.unit];
+    await (await database).transaction((txn) async {
+      await txn.update(
+        'pantry_items',
+        {'minimumStock': item.minimumStock},
+        where: 'barcode=? AND homeId=? AND unit=?',
+        whereArgs: key,
+      );
+      if (item.minimumStock <= 0) {
+        await _deleteStockRule(txn, key);
+        return;
+      }
+      await txn.insert('stock_rules', {
+        'barcode': item.barcode,
+        'homeId': item.homeId,
+        'unit': item.unit,
+        'name': item.name,
+        'minimum': item.minimumStock,
+        'aisle': item.category,
+        'imageUrl': item.imageUrl,
+        'store': item.store,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  Future<void> _deleteStockRule(Transaction txn, List<Object?> key) async {
+    await txn.delete(
+      'stock_rules',
       where: 'barcode=? AND homeId=? AND unit=?',
-      whereArgs: [item.barcode, item.homeId, item.unit],
+      whereArgs: key,
     );
-    if (item.minimumStock <= 0) {
-      await db.transaction((txn) async {
-        await txn.delete(
-          'stock_rules',
-          where: 'barcode=? AND homeId=? AND unit=?',
-          whereArgs: [item.barcode, item.homeId, item.unit],
-        );
-        await txn.delete(
-          'shopping_items',
-          where:
-              'barcode=? AND homeId=? AND unit=? AND automatic=1 AND isChecked=0',
-          whereArgs: [item.barcode, item.homeId, item.unit],
-        );
-      });
-      return;
-    }
-    await db.insert('stock_rules', {
-      'barcode': item.barcode,
-      'homeId': item.homeId,
-      'unit': item.unit,
-      'name': item.name,
-      'minimum': item.minimumStock,
-      'aisle': item.category,
-      'imageUrl': item.imageUrl,
-      'store': item.store,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await txn.delete(
+      'shopping_items',
+      where:
+          'barcode=? AND homeId=? AND unit=? AND automatic=1 AND isChecked=0',
+      whereArgs: key,
+    );
+  }
+
+  /// Removes the rule left behind when a batch's barcode or unit is corrected.
+  /// Nothing else could reach it, and it would refill the shopping list forever.
+  Future<void> dropOrphanedStockRule(PantryItem previous) async {
+    final key = [previous.barcode, previous.homeId, previous.unit];
+    await (await database).transaction((txn) async {
+      final rows = await txn.query(
+        'pantry_items',
+        columns: ['id'],
+        where: 'barcode=? AND homeId=? AND unit=?',
+        whereArgs: key,
+        limit: 1,
+      );
+      if (rows.isEmpty) await _deleteStockRule(txn, key);
+    });
   }
 
   Future<num> stockMinimum(String barcode, String homeId, String unit) async {
@@ -531,14 +555,14 @@ class DatabaseHelper {
           [rule['barcode'], rule['homeId'], rule['unit']],
         );
         final amount = rows.first['amount'] as num? ?? 0;
-        final deficit = (rule['minimum'] as num) - amount;
+        final deficit = roundAmount((rule['minimum'] as num) - amount);
         final entries = await txn.query(
           'shopping_items',
           where: 'barcode=? AND homeId=? AND unit=? AND isChecked=0',
           whereArgs: [rule['barcode'], rule['homeId'], rule['unit']],
         );
         final auto = entries.where((e) => e['automatic'] == 1).toList();
-        if (deficit <= 0) {
+        if (deficit < amountTolerance) {
           for (final e in auto) {
             await txn.delete(
               'shopping_items',

@@ -76,17 +76,27 @@ class _ItemSheetState extends State<ItemSheet> {
     super.dispose();
   }
 
+  /// Fields show three decimals. Text that was not edited keeps its exact value,
+  /// so saving an unrelated change never records phantom usage.
+  num? _edited(TextEditingController field, num original) =>
+      field.text == formatAmount(original) ? original : _number(field.text);
   num? _number(String? text) => num.tryParse((text ?? '').replaceAll(',', '.'));
   String? _positive(String? v) {
     final n = _number(v);
     return n == null || !n.isFinite || n <= 0
         ? 'Enter an amount above 0'
+        : n > PantryItem.maxAmount
+        ? 'Enter a smaller amount'
         : null;
   }
 
   String? _nonnegative(String? v) {
     final n = _number(v);
-    return n == null || !n.isFinite || n < 0 ? 'Enter 0 or more' : null;
+    return n == null || !n.isFinite || n < 0
+        ? 'Enter 0 or more'
+        : n > PantryItem.maxAmount
+        ? 'Enter a smaller number'
+        : null;
   }
 
   List<String> _list(String text) =>
@@ -97,11 +107,20 @@ class _ItemSheetState extends State<ItemSheet> {
           .toSet()
           .toList();
   Future<void> _pickDate({bool opened = false}) async {
+    final first = DateTime(2000);
+    final last = DateTime(2100);
+    // Imported dates can lie outside the picker's range, which it rejects.
+    final current = opened ? _opened ?? DateTime.now() : _expiry;
     final d = await showDatePicker(
       context: context,
-      initialDate: opened ? _opened ?? DateTime.now() : _expiry,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
+      initialDate:
+          current.isBefore(first)
+              ? first
+              : current.isAfter(last)
+              ? last
+              : current,
+      firstDate: first,
+      lastDate: last,
       helpText: opened ? 'Opened on' : 'Best before',
     );
     if (d != null && mounted)
@@ -151,7 +170,7 @@ class _ItemSheetState extends State<ItemSheet> {
                 ? 'manual-${DateTime.now().microsecondsSinceEpoch}'
                 : _barcode.text.trim(),
         imageUrl: _photo,
-        quantity: _number(_amount.text),
+        quantity: _edited(_amount, _item.quantity),
         unit: _unit,
         homeId: _home,
         location: _location,
@@ -161,14 +180,14 @@ class _ItemSheetState extends State<ItemSheet> {
         openedDate: _opened,
         clearOpened: _opened == null,
         daysAfterOpening: _opened == null ? null : int.parse(_after.text),
-        minimumStock: _number(_minimum.text),
-        price: _number(_price.text),
+        minimumStock: _edited(_minimum, _item.minimumStock),
+        price: _edited(_price, _item.price),
         store: _store.text.trim(),
         ingredients: _ingredients.text.trim(),
         allergens: _list(_allergens.text),
       );
       if (widget.isNew) {
-        await pantry.addBatch(draft);
+        await pantry.addBatch(draft, keepStockRule: _item.minimumStock <= 0);
       } else {
         await pantry.updateItem(draft);
       }
@@ -299,7 +318,7 @@ class _ItemSheetState extends State<ItemSheet> {
         allergens: _list(_allergens.text),
       ),
     );
-    final dateText = MaterialLocalizations.of(context).formatMediumDate;
+    final dateText = MaterialLocalizations.of(context).formatShortDate;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SingleChildScrollView(
@@ -364,11 +383,7 @@ class _ItemSheetState extends State<ItemSheet> {
                   if (v != null)
                     setState(() {
                       _home = v;
-                      _location =
-                          pantry.homes
-                              .firstWhere((h) => h.id == v)
-                              .locations
-                              .first;
+                      _location = pantry.defaultLocation(v);
                     });
                 },
               ),
@@ -428,10 +443,12 @@ class _ItemSheetState extends State<ItemSheet> {
                   'Use within days after opening',
                   number: true,
                   validator:
-                      (v) =>
-                          int.tryParse(v ?? '') == null || int.parse(v!) <= 0
-                              ? 'Enter a whole number above 0'
-                              : null,
+                      (v) => switch (int.tryParse(v ?? '')) {
+                        null || <= 0 => 'Enter a whole number above 0',
+                        > PantryItem.maxDaysAfterOpening =>
+                          'Enter a smaller number of days',
+                        _ => null,
+                      },
                 ),
                 Text(
                   'Use by ${dateText(_item.copyWith(expirationDate: _expiry, openedDate: _opened, daysAfterOpening: int.tryParse(_after.text) ?? 3).effectiveExpiry)}',
@@ -596,6 +613,7 @@ class _ItemSheetState extends State<ItemSheet> {
 Future<void> openNewBatch(BuildContext context, {PantryItem? product}) async {
   final pantry = context.read<PantryProvider>();
   final now = DateTime.now();
+  final home = pantry.selectedHomeId ?? 'main';
   final initial =
       product?.copyWith(
         batchId: 'batch-${now.microsecondsSinceEpoch}',
@@ -611,7 +629,8 @@ Future<void> openNewBatch(BuildContext context, {PantryItem? product}) async {
           now.month,
           now.day + context.read<SettingsProvider>().shelfLifeDays,
         ),
-        homeId: pantry.selectedHomeId ?? 'main',
+        homeId: home,
+        location: pantry.defaultLocation(home),
       );
   await showModalBottomSheet(
     context: context,

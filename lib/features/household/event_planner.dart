@@ -55,8 +55,8 @@ List<Map<String, dynamic>> missingIngredients(
                   sum +
                   (convertAmount(i.quantity, i.unit, r['unit'] as String) ?? 0),
             );
-        final deficit = (r['quantity'] as num) - available;
-        return deficit > 0.000000001
+        final deficit = roundAmount((r['quantity'] as num) - available);
+        return deficit >= amountTolerance
             ? [
               {...r, 'quantity': deficit},
             ]

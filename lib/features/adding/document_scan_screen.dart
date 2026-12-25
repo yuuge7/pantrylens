@@ -87,6 +87,7 @@ class _DocumentScanScreenState extends State<DocumentScanScreen> {
     });
     try {
       final now = DateTime.now();
+      final home = _home ?? pantry.selectedHomeId ?? 'main';
       await pantry.addBatches([
         for (final (n, line) in chosen.indexed)
           PantryItem(
@@ -95,7 +96,8 @@ class _DocumentScanScreenState extends State<DocumentScanScreen> {
             quantity: line.quantity,
             unit: line.unit,
             price: line.unitPrice,
-            homeId: _home ?? pantry.selectedHomeId ?? 'main',
+            homeId: home,
+            location: pantry.defaultLocation(home),
             expirationDate:
                 _expiry ?? DateTime(now.year, now.month, now.day + days),
           ),
@@ -239,7 +241,7 @@ class _DocumentScanScreenState extends State<DocumentScanScreen> {
                       ? 'Default shelf life · edit individual batches later'
                       : MaterialLocalizations.of(
                         context,
-                      ).formatMediumDate(_expiry!),
+                      ).formatShortDate(_expiry!),
                 ),
                 trailing: const Icon(Icons.edit_calendar),
                 onTap:

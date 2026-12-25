@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -65,6 +66,8 @@ class PhotoCache extends ChangeNotifier {
     error = null;
     notifyListeners();
     var next = 0;
+    // Being offline fails every photo alike; one report says as much as all.
+    var reported = false;
     Future<void> worker() async {
       while (next < urls.length) {
         final url = urls[next++];
@@ -87,14 +90,15 @@ class PhotoCache extends ChangeNotifier {
             await response.stream.listen((_) {}).cancel();
             throw const HttpException('Product photo could not be downloaded');
           }
-          final bytes = <int>[];
+          final received = BytesBuilder(copy: false);
           await for (final chunk in response.stream.timeout(
             const Duration(seconds: 8),
           )) {
-            if (bytes.length + chunk.length > maxBytes)
+            if (received.length + chunk.length > maxBytes)
               throw const HttpException('Product photo exceeds 8 MB');
-            bytes.addAll(chunk);
+            received.add(chunk);
           }
+          final bytes = received.takeBytes();
           // Reject HTML/error bodies rather than pinning an unusable photo forever.
           final image =
               bytes.length >= 12 &&
@@ -123,7 +127,10 @@ class PhotoCache extends ChangeNotifier {
         } catch (e, stack) {
           error =
               'Some photos are not available offline. Check your connection and retry.';
-          unawaited(ErrorReporter.capture(e, stack));
+          if (!reported) {
+            reported = true;
+            unawaited(ErrorReporter.capture(e, stack));
+          }
         }
       }
     }

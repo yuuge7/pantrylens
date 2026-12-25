@@ -24,9 +24,12 @@ String describeExpiry(
   if (days == 0) return 'Expires today';
   if (days == 1) return 'Expires tomorrow';
   if (relative || days <= 14) return 'Expires in $days days';
-  final date = MaterialLocalizations.of(
-    context,
-  ).formatShortMonthDay(item.effectiveExpiry);
+  final expiry = item.effectiveExpiry;
+  final format = MaterialLocalizations.of(context);
+  final date =
+      expiry.year == DateTime.now().year
+          ? format.formatShortMonthDay(expiry)
+          : format.formatShortDate(expiry);
   return 'Best before $date';
 }
 

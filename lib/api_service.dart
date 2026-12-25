@@ -9,13 +9,31 @@ class ApiService {
     'world.openfoodfacts.org',
     'world.openproductsfacts.org',
   ];
+
+  /// Retail barcodes only. The camera also reads QR codes, whose contents
+  /// (Wi-Fi passwords, private links) must never leave the device.
+  static final _retailBarcode = RegExp(r'^\d{1,14}$');
+
+  static String _category(String categories) {
+    bool has(String words) => RegExp('\\b(?:$words)').hasMatch(categories);
+    if (has('dair|milk|yogurt|yoghurt')) return 'Dairy';
+    if (has('vegetable|fruit')) return 'Produce';
+    if (has('meat|fish')) return 'Meat & fish';
+    if (has('beverage|drink')) return 'Drinks';
+    if (has(r'baby\b|babies')) return 'Baby';
+    // Whole words: "petit-dejeuners" (breakfasts) is not pet food.
+    if (has(r'pets?\b|petfood')) return 'Pet';
+    if (has('clean')) return 'Cleaning';
+    return 'Other';
+  }
+
   Future<Map<String, String?>> fetchProductByBarcode(String barcode) async {
+    if (!_retailBarcode.hasMatch(barcode)) {
+      return {'product_name': null, 'image_url': null};
+    }
     for (final host in hosts) {
       try {
-        final uri = Uri.https(
-          host,
-          '/api/v2/product/${Uri.encodeComponent(barcode)}.json',
-        );
+        final uri = Uri.https(host, '/api/v2/product/$barcode.json');
         const headers = {'User-Agent': 'PantryLens/1.0 (Flutter app)'};
         final response = await (_client?.get(uri, headers: headers) ??
                 http.get(uri, headers: headers))
@@ -27,25 +45,9 @@ class ApiService {
         String? str(Object? v) =>
             v is String && v.trim().isNotEmpty ? v.trim() : null;
         final categories =
-            '${p['categories'] ?? ''} ${p['categories_tags'] ?? ''}'
-                .toLowerCase();
-        final category = switch (categories) {
-          final s
-              when s.contains('dair') ||
-                  s.contains('milk') ||
-                  s.contains('yogurt') =>
-            'Dairy',
-          final s when s.contains('vegetable') || s.contains('fruit') =>
-            'Produce',
-          final s when s.contains('meat') || s.contains('fish') =>
-            'Meat & fish',
-          final s when s.contains('beverage') || s.contains('drink') =>
-            'Drinks',
-          final s when s.contains('baby') => 'Baby',
-          final s when s.contains('pet') => 'Pet',
-          final s when s.contains('clean') => 'Cleaning',
-          _ => 'Other',
-        };
+            '${p['categories'] ?? ''} ${p['categories_tags'] ?? ''}'.toLowerCase()
+            // Umbrella tag on nearly every dry food; says nothing about drinks.
+            .replaceAll(RegExp(r'foods[ -]and[ -]beverages'), '');
         final nutrients = p['nutriments'];
         final nutrition =
             nutrients is Map
@@ -66,7 +68,7 @@ class ApiService {
               str(p['product_name_en']) ??
               str(p['generic_name']),
           'image_url': str(p['image_url']) ?? str(p['image_front_url']),
-          'category': category,
+          'category': _category(categories),
           'ingredients': str(p['ingredients_text']) ?? '',
           'allergens':
               (p['allergens_tags'] is List

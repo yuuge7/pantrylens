@@ -25,6 +25,12 @@ class Home {
     name: m['name'] as String,
     locations: (jsonDecode(m['locations'] as String) as List).cast<String>(),
   );
+
+  /// Where new batches go: the pantry when this home has one.
+  String get defaultLocation =>
+      locations.isEmpty || locations.contains('Pantry')
+          ? 'Pantry'
+          : locations.first;
 }
 
 class HouseholdRecord {

@@ -34,11 +34,16 @@ class PlatformSync with WidgetsBindingObserver {
     _timer = Timer(const Duration(milliseconds: 500), () {
       _work = _work.then((_) async {
         if (pantry.isLoading) return;
-        try {
-          await ReminderService.instance.sync(pantry.allItems, settings);
-          await WidgetService.sync(pantry, settings);
-        } catch (e, s) {
-          await ErrorReporter.capture(e, s);
+        // Independent surfaces: a reminder failure must not freeze the widgets.
+        for (final refresh in [
+          () => ReminderService.instance.sync(pantry.allItems, settings),
+          () => WidgetService.sync(pantry, settings),
+        ]) {
+          try {
+            await refresh();
+          } catch (e, s) {
+            await ErrorReporter.capture(e, s);
+          }
         }
         unawaited(
           PhotoCache.instance.sync([

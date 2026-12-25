@@ -48,7 +48,7 @@ String describeScanOutcome(ScanOutcome outcome) {
   final text =
       outcome.isNew
           ? 'Added ${item.name}'
-          : '${item.name}: ${item.quantity} in pantry';
+          : '${item.name}: ${formatAmount(item.quantity)} in pantry';
   return outcome.checkedOffShoppingList
       ? '$text · checked off your shopping list'
       : text;
@@ -187,7 +187,8 @@ Future<void> removeShoppingItemWithUndo(
 
 /// Saves the whole inventory to a file the user chooses.
 Future<void> exportInventory(BuildContext context) async {
-  final items = context.read<PantryProvider>().items;
+  final pantry = context.read<PantryProvider>();
+  final items = pantry.items;
   final messenger = ScaffoldMessenger.of(context);
   if (items.isEmpty) {
     showSnack(messenger, 'Your pantry has nothing to export.');
@@ -197,7 +198,7 @@ Future<void> exportInventory(BuildContext context) async {
   try {
     final saved = await FilePicker.saveFile(
       fileName: InventoryBackup.fileName(),
-      bytes: utf8.encode(InventoryBackup.encode(items)),
+      bytes: utf8.encode(InventoryBackup.encode(items, homes: pantry.homes)),
       mimeType: 'application/json',
     );
     if (saved == null) return;
@@ -215,11 +216,14 @@ Future<void> importInventory(BuildContext context) async {
   final pantry = context.read<PantryProvider>();
   final messenger = ScaffoldMessenger.of(context);
 
-  final List<PantryItem> items;
+  final ImportedInventory import;
   try {
     final file = await FilePicker.pickFile();
     if (file == null) return;
-    items = InventoryBackup.decode(utf8.decode(await file.readAsBytes()));
+    import = InventoryBackup.parse(utf8.decode(await file.readAsBytes()));
+  } on BackupException catch (error) {
+    showSnack(messenger, error.message);
+    return;
   } on FormatException {
     showSnack(messenger, 'That file is not a PantryLens inventory export.');
     return;
@@ -229,6 +233,11 @@ Future<void> importInventory(BuildContext context) async {
   }
   if (!context.mounted) return;
 
+  final items = import.items;
+  if (items.isEmpty) {
+    showSnack(messenger, 'That export has no pantry items in it.');
+    return;
+  }
   final replaceAll = await showDialog<bool>(
     context: context,
     builder:
@@ -240,10 +249,24 @@ Future<void> importInventory(BuildContext context) async {
   if (replaceAll == null) return;
 
   try {
-    await pantry.importItems(items, replaceAll: replaceAll);
+    await pantry.importItems(
+      items,
+      replaceAll: replaceAll,
+      homes: import.homes,
+    );
+    final selected = pantry.selectedHomeId;
+    final elsewhere =
+        selected == null ? 0 : items.where((i) => i.homeId != selected).length;
     showSnack(
       messenger,
-      items.length == 1 ? 'Imported 1 item' : 'Imported ${items.length} items',
+      [
+        items.length == 1
+            ? 'Imported 1 item'
+            : 'Imported ${items.length} items',
+        if (elsewhere > 0) '$elsewhere in other homes',
+        if (import.skipped > 0)
+          '${import.skipped} unreadable ${import.skipped == 1 ? 'entry' : 'entries'} skipped',
+      ].join(' · '),
     );
   } catch (_) {
     showSnack(messenger, 'Nothing was imported. Try again.');

@@ -44,7 +44,10 @@ class QuantityStepper extends StatelessWidget {
           IconButton(
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             visualDensity: density,
-            tooltip: canUseUp ? 'Mark$suffix as used up' : 'Remove one$suffix',
+            tooltip:
+                canUseUp
+                    ? 'Mark ${itemName ?? 'item'} as used up'
+                    : 'Remove one$suffix',
             onPressed:
                 canUseUp
                     ? onUseUp

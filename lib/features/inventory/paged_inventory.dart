@@ -28,11 +28,13 @@ class PagedInventory extends StatefulWidget {
 class _PagedInventoryState extends State<PagedInventory> {
   final _search = TextEditingController();
   final _scroll = ScrollController();
+  static const _pageSize = 60;
   Timer? _debounce;
   List<PantryItem> _rows = [];
   String? _location, _category;
   String? _error;
-  String _signature = '';
+  String _view = '';
+  int _revision = -1;
   bool _busy = false, _more = true;
   int _generation = 0;
   int? _selected;
@@ -72,22 +74,27 @@ class _PagedInventoryState extends State<PagedInventory> {
   void _check() {
     final p = context.watch<PantryProvider>();
     final s = context.watch<SettingsProvider>();
-    final sig =
-        '${p.revision}|${p.selectedHomeId}|${s.inventorySort}|${s.useSoonDays}';
-    if (sig != _signature) {
-      _signature = sig;
+    final view = '${p.selectedHomeId}|${s.inventorySort}|${s.useSoonDays}';
+    if (view != _view) {
+      _view = view;
+      _revision = p.revision;
       _reset();
+    } else if (p.revision != _revision) {
+      // Stock changed under the same list: keep every loaded row, so editing
+      // an item far down does not throw the reader back to the first page.
+      _revision = p.revision;
+      _reset(rows: _rows.length);
     }
   }
 
-  void _reset() {
+  void _reset({int rows = _pageSize}) {
     _generation++;
     _more = true;
     _busy = false;
-    _fetch(replace: true);
+    _fetch(replace: true, count: rows < _pageSize ? _pageSize : rows);
   }
 
-  Future<void> _fetch({bool replace = false}) async {
+  Future<void> _fetch({bool replace = false, int count = _pageSize}) async {
     final generation = _generation;
     _busy = true;
     _error = null;
@@ -95,21 +102,30 @@ class _PagedInventoryState extends State<PagedInventory> {
     final s = context.read<SettingsProvider>();
     // Never set state from didChangeDependencies; the awaited query yields first.
     try {
-      final rows = await p.data.getItemsPage(
-        offset: replace ? 0 : _rows.length,
-        homeId: p.selectedHomeId,
-        query: _search.text.trim(),
-        location: _location,
-        category: _category,
-        filter: widget.filter.name,
-        useSoonDays: s.useSoonDays,
-        sort: s.inventorySort.name,
-      );
-      if (!mounted || generation != _generation) return;
+      final start = replace ? 0 : _rows.length;
+      final rows = <PantryItem>[];
+      var more = true;
+      while (more && rows.length < count) {
+        final limit = (count - rows.length).clamp(1, 200);
+        final page = await p.data.getItemsPage(
+          offset: start + rows.length,
+          limit: limit,
+          homeId: p.selectedHomeId,
+          query: _search.text.trim(),
+          location: _location,
+          category: _category,
+          filter: widget.filter.name,
+          useSoonDays: s.useSoonDays,
+          sort: s.inventorySort.name,
+        );
+        if (!mounted || generation != _generation) return;
+        rows.addAll(page);
+        more = page.length == limit;
+      }
       setState(() {
         if (replace) _rows.clear();
         _rows.addAll(rows);
-        _more = rows.length == 60;
+        _more = more;
         _busy = false;
       });
     } catch (e, s) {

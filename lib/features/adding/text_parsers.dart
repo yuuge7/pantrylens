@@ -93,13 +93,16 @@ num? _receiptNumber(String raw) {
 List<ReceiptLine> parseReceipt(String text) {
   final result = <ReceiptLine>[];
   String? pendingName;
+  // Short words must end there: cashews, cardamom and sumac are groceries.
   final summary = RegExp(
-    r'^\s*(?:grand\s+total|sub\s*total|total|tax|vat|tva|mwst|ust|summe|gesamt|suma|rest|change|cash|card|carte|payment|paid|receipt|bon\s+fiscal|discount|reducere|balance|thank|merci|multum|mulțum|tel\b|cui\b|cif\b|date\b|data\b|address\b|www\.)',
+    r'^\s*(?:(?:grand\s+total|sub\s*total[es]?|total[es]?|tax|taxes|vat|tva|mwst|ust|summe|suma|rest|restbetrag|change|cash|cashback|card|cardul|carte|paid|balance|merci|tel|cui|cif|date|data|address)(?!\p{L})|gesamt|payment|receipt|bon\s+fiscal|discount|reducere|thank|multum|mulțum|www\.)',
     caseSensitive: false,
+    unicode: true,
   );
   final priceAtEnd = RegExp(
-    r'(?:[€$£]|EUR|RON|LEI|USD|GBP)?\s*(\d+(?:[.,\s\u00a0]\d{3})*[.,]\d{2})\s*(?:[€$£]|EUR|RON|LEI|USD|GBP)?\s*(?:[A-DP*]|[A-D]\s*\d{1,2}%?)?\s*$',
+    r'(?:[€$£]|(?<!\p{L})(?:EUR|RON|LEI|USD|GBP))?\s*(\d+(?:[.,\s\u00a0]\d{3})*[.,]\d{2})\s*(?:[€$£]|EUR|RON|LEI|USD|GBP)?\s*(?:[A-DP*]|[A-D]\s*\d{1,2}%?)?\s*$',
     caseSensitive: false,
+    unicode: true,
   );
   final quantityLine = RegExp(
     r'^(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|pcs?|pieces|buc|bottle)?\s*[@x×*]\s*(?:[€$£]|EUR|RON|LEI|USD|GBP)?\s*(\d+[.,]\d{2})(?:\s*(?:/\s*(?:kg|g|l|ml|pcs?|buc)))?',
